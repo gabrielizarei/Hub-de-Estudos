@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Hub de Estudos — IME-USP</title>
-<meta name="claude:search" content="Hub de estudos pessoal com barra lateral, modo claro e noturno e backup em JSON. Funciona offline e reúne módulos para o vestibular: cronograma de leitura de Matemática, Física, Biologia e Química, caderno de repertórios para redação, corretores de redações ENEM e FUVEST e de questões discursivas, caderno de erros com treino ativo, flashcards com repetição espaçada e estudo de inglês por mineração de frases, revisão espaçada e treino de pronúncia. Visual minimalista inspirado no Gear 5 do Luffy, de One Piece, em roxo e dourado suaves.">
+<meta name="claude:search" content="Hub de estudos pessoal com barra lateral, modo claro e noturno e backup em JSON. Funciona offline e reúne módulos para o vestibular: cronograma de leitura de Matemática, Física, Biologia e Química, caderno de repertórios para redação, corretores de redações ENEM e FUVEST e de questões discursivas, caderno de erros com treino ativo, flashcards com repetição espaçada e estudo de inglês por mineração de frases, revisão espaçada e treino de pronúncia, além de tabuada, quadrados e cubos perfeitos com quiz. Visual minimalista inspirado no Gear 5 do Luffy, de One Piece, em roxo e dourado suaves.">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png">
@@ -205,6 +205,8 @@ body.sb-collapsed .main{margin-left:0}
   /* ---------- Store: localStorage com fallback em memória ---------- */
   var memory = {};
   var memoryOnly = false;
+  var overflow = {};
+  var lastFullToast = 0;
   try {
     var probe = "__hub_probe__";
     window.localStorage.setItem(probe, "1");
@@ -216,7 +218,7 @@ body.sb-collapsed .main{margin-left:0}
   var store = {
     get: function (key, fallback) {
       try {
-        var raw = memoryOnly ? memory[key] : window.localStorage.getItem(key);
+        var raw = memoryOnly ? memory[key] : (Object.prototype.hasOwnProperty.call(overflow, key) ? overflow[key] : window.localStorage.getItem(key));
         if (raw === undefined || raw === null) return fallback;
         return JSON.parse(raw);
       } catch (err) {
@@ -226,8 +228,8 @@ body.sb-collapsed .main{margin-left:0}
     set: function (key, value) {
       var raw = JSON.stringify(value);
       if (!memoryOnly) {
-        try { window.localStorage.setItem(key, raw); return true; }
-        catch (err) { memoryOnly = true; updateStatus(); }
+        try { window.localStorage.setItem(key, raw); if (Object.prototype.hasOwnProperty.call(overflow, key)) { delete overflow[key]; updateStatus(); } return true; }
+        catch (err) { overflow[key] = raw; updateStatus(); notifyFull(); return false; }
       }
       memory[key] = raw;
       return true;
@@ -235,11 +237,12 @@ body.sb-collapsed .main{margin-left:0}
     remove: function (key) {
       try { if (!memoryOnly) window.localStorage.removeItem(key); } catch (err) { /* ignora */ }
       delete memory[key];
+      delete overflow[key];
     },
     has: function (key) {
       try {
         if (memoryOnly) return Object.prototype.hasOwnProperty.call(memory, key);
-        return window.localStorage.getItem(key) !== null;
+        return Object.prototype.hasOwnProperty.call(overflow, key) || window.localStorage.getItem(key) !== null;
       } catch (err) { return false; }
     },
     listKeys: function () {
@@ -247,15 +250,22 @@ body.sb-collapsed .main{margin-left:0}
         if (memoryOnly) return Object.keys(memory);
         var keys = [];
         for (var i = 0; i < window.localStorage.length; i++) keys.push(window.localStorage.key(i));
+        Object.keys(overflow).forEach(function (k) { if (keys.indexOf(k) < 0) keys.push(k); });
         return keys;
       } catch (err) { return Object.keys(memory); }
     },
-    isMemoryOnly: function () { return memoryOnly; }
+    isMemoryOnly: function () { return memoryOnly || Object.keys(overflow).length > 0; }
   };
+
+  function notifyFull() {
+    if (Date.now() - lastFullToast < 6000) return;
+    lastFullToast = Date.now();
+    toast("Armazenamento do navegador cheio: as últimas alterações NÃO foram salvas. Exporte um backup agora (Exportar JSON) e apague itens com imagem para liberar espaço.", "error");
+  }
 
   function updateStatus() {
     var el = document.getElementById("store-status");
-    if (el) el.textContent = memoryOnly ? "Modo memória temporária" : "100% Offline • Salvo localmente";
+    if (el) el.textContent = memoryOnly ? "Modo memória temporária" : (Object.keys(overflow).length ? "Armazenamento cheio: parte dos dados só na memória" : "100% Offline • Salvo localmente");
   }
 
   /* ---------- Configurações do Hub ---------- */
@@ -3250,12 +3260,7 @@ function normalize(raw) {
     return { seeded: true, decks, cards };
   } catch (err) { return null; }
 }
-function save() {
-  const wasMem = H.store.isMemoryOnly();
-  try { H.store.set(KEY, state); }
-  catch (err) { H.toast("Não foi possível salvar os flashcards (limite de armazenamento). Reduza as imagens.", "error"); return; }
-  if (!wasMem && H.store.isMemoryOnly()) H.toast("Limite de armazenamento atingido: os flashcards ficarão só na memória desta sessão. Faça um backup e reduza o tamanho das imagens.", "error");
-}
+function save() { try { H.store.set(KEY, state); } catch (err) { H.toast("Não foi possível salvar os flashcards.", "error"); } }
 function load() {
   let had = false, raw = null;
   try { had = H.store.has(KEY); if (had) raw = H.store.get(KEY, null); } catch (err) { had = false; }
@@ -3369,10 +3374,10 @@ function processImage(file) {
     img.onerror = () => H.toast("Imagem inválida ou não suportada.", "error");
     img.onload = () => {
       try {
-        const sc = Math.min(1, 1100 / Math.max(img.naturalWidth, img.naturalHeight)), w = Math.max(1, Math.round(img.naturalWidth * sc)), h = Math.max(1, Math.round(img.naturalHeight * sc));
+        const sc = Math.min(1, 800 / Math.max(img.naturalWidth, img.naturalHeight)), w = Math.max(1, Math.round(img.naturalWidth * sc)), h = Math.max(1, Math.round(img.naturalHeight * sc));
         const cv = document.createElement("canvas"); cv.width = w; cv.height = h;
         const g = cv.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, w, h); g.drawImage(img, 0, 0, w, h);
-        let url = cv.toDataURL("image/webp", 0.75); if (url.indexOf("data:image/webp") !== 0) url = cv.toDataURL("image/jpeg", 0.78);
+        let url = cv.toDataURL("image/webp", 0.6); if (url.indexOf("data:image/webp") !== 0) url = cv.toDataURL("image/jpeg", 0.7);
         if (!ui.editor || ui.editor.type !== "occlusion") return;
         ui.editor.draft.image = url; ui.editor.draft.rects = []; ui.editor.draft.selected = -1; refreshOcc();
         H.toast("Imagem comprimida (" + Math.round(url.length / 1024) + " KB).", "success");
@@ -3396,6 +3401,7 @@ function onPointer(e) {
     const ov = e.target.closest ? e.target.closest("[data-occ]") : null, d = ui.editor.draft;
     const pt = (el) => { const r = el.getBoundingClientRect(); return { x: clamp((e.clientX - r.left) / Math.max(1, r.width) * 100, 0, 100), y: clamp((e.clientY - r.top) / Math.max(1, r.height) * 100, 0, 100) }; };
     if (e.type === "pointerdown") {
+      if (ui.drawing) { try { ui.drawing.tmp.remove(); } catch (x) { /* ignora */ } ui.drawing = null; }
       if (!ov || !container.contains(ov)) return;
       const rc = e.target.closest("[data-rect]");
       if (rc) { d.selected = Number(rc.getAttribute("data-rect")); refreshOcc(); return; }
@@ -3405,7 +3411,7 @@ function onPointer(e) {
     } else if (e.type === "pointermove" && ui.drawing) {
       const D = ui.drawing, p = pt(D.ov), x = Math.min(D.x0, p.x), y = Math.min(D.y0, p.y);
       D.tmp.style.left = x + "%"; D.tmp.style.top = y + "%"; D.tmp.style.width = Math.abs(p.x - D.x0) + "%"; D.tmp.style.height = Math.abs(p.y - D.y0) + "%";
-    } else if ((e.type === "pointerup" || e.type === "pointercancel") && ui.drawing) {
+    } else if ((e.type === "pointerup" || e.type === "pointercancel" || e.type === "lostpointercapture") && ui.drawing) {
       const D = ui.drawing, p = pt(D.ov); ui.drawing = null;
       const r = { xPct: Math.round(Math.min(D.x0, p.x) * 100) / 100, yPct: Math.round(Math.min(D.y0, p.y) * 100) / 100, wPct: Math.round(Math.abs(p.x - D.x0) * 100) / 100, hPct: Math.round(Math.abs(p.y - D.y0) * 100) / 100 };
       if (r.wPct >= 1 && r.hPct >= 1) { d.rects.push(r); d.selected = d.rects.length - 1; }
@@ -3499,6 +3505,7 @@ function renderStats() {
   const now = Date.now(), due = state.cards.filter((c) => isDue(c, now)).length;
   const cards = [[state.decks.length, "Baralhos e sub-baralhos"], [state.cards.length, "Flashcards criados"], [due, "Pendentes para revisar agora"], [state.cards.length - due, "Agendados para depois"]];
   let h = '<div class="fc-stats">' + cards.map((c) => '<div class="fc-stat"><b>' + c[0] + "</b><span>" + c[1] + "</span></div>").join("") + "</div>";
+  h += '<div class="fc-muted" style="margin-bottom:12px">Espaço usado pelos flashcards: cerca de ' + Math.round(JSON.stringify(state).length / 1024) + " KB. O navegador permite cerca de 5 MB para todo o Hub; cards com imagem ocupam mais.</div>";
   h += '<div class="card fc-card"><h3 class="fc-h3">Flashcards por tipo</h3>' + bars(Object.keys(TYPES).map((t) => [TYPES[t], state.cards.filter((c) => c.type === t).length]), false) + "</div>";
   h += '<div class="card fc-card"><h3 class="fc-h3">Pendentes agora × agendados</h3>' + bars([["Pendentes agora", due], ["Agendados para depois", state.cards.length - due]], true) + "</div>";
   h += '<div class="card fc-card"><h3 class="fc-h3">Flashcards por baralho</h3>' + (state.decks.length ? bars(state.decks.slice().sort((a, b) => a.createdAt - b.createdAt).map((d) => [pathOf(d.id).map((p) => p.name).join(" › "), state.cards.filter((c) => c.deckId === d.id).length]), false) : '<div class="fc-empty">Nenhum baralho criado.</div>') + "</div>";
@@ -3508,6 +3515,7 @@ function renderStats() {
 /* ---------- Render geral ---------- */
 function draw() {
   clearTimer();
+  ui.drawing = null;
   let main;
   if (ui.view === "stats") main = renderStats(); else if (ui.view === "editor" && ui.editor) main = renderEditor(); else if (ui.view === "study" && ui.study) main = renderStudy(); else main = renderDeck();
   const studying = ui.view === "study";
@@ -3541,6 +3549,7 @@ function onEvent(e) {
   else if (type === "input") { if (a !== "cloze-text") return; }
   else if (type === "change") { if (tag !== "INPUT" && tag !== "SELECT") return; }
   else if (type === "click") { if (tag === "INPUT" || tag === "SELECT" || tag === "FORM" || tag === "TEXTAREA" || tag === "OPTION") return; }
+  if (/^(ctype|cloze-|occ-|tf-ans|save-card|cancel-editor)/.test(a || "") && !ui.editor) return;
   try {
     switch (a) {
       case "tree-toggle": ui.treeOpen = !ui.treeOpen; render(); break;
@@ -3614,7 +3623,7 @@ H.registerModule({
     container = c;
     try { load(); } catch (err) { state = { seeded: true, decks: [], cards: [] }; }
     ["click", "change", "input", "submit"].forEach((n) => container.addEventListener(n, onEvent));
-    ["pointerdown", "pointermove", "pointerup", "pointercancel"].forEach((n) => container.addEventListener(n, onPointer));
+    ["pointerdown", "pointermove", "pointerup", "pointercancel", "lostpointercapture"].forEach((n) => container.addEventListener(n, onPointer));
     ["dragover", "drop"].forEach((n) => container.addEventListener(n, onDrop));
     document.addEventListener("keydown", onKey);
     document.addEventListener("paste", onPaste);
@@ -3757,11 +3766,7 @@ function normalize(raw) {
     return s;
   } catch (err) { return null; }
 }
-function save() {
-  const wasMem = H.store.isMemoryOnly();
-  try { H.store.set(KEY, state); } catch (err) { H.toast("Não foi possível salvar o estudo de inglês (limite de armazenamento). Reduza o número de fotos.", "error"); return; }
-  if (!wasMem && H.store.isMemoryOnly()) H.toast("Limite de armazenamento atingido: os dados ficarão só na memória desta sessão. Faça um backup e remova algumas fotos.", "error");
-}
+function save() { try { H.store.set(KEY, state); } catch (err) { H.toast("Não foi possível salvar o estudo de inglês.", "error"); } }
 function load() {
   let raw = null, had = false;
   try { had = H.store.has(KEY); if (had) raw = H.store.get(KEY, null); } catch (err) { had = false; }
@@ -3849,10 +3854,10 @@ function processImage(file) {
     img.onerror = () => H.toast("Imagem inválida ou não suportada.", "error");
     img.onload = () => {
       try {
-        const sc = Math.min(1, 900 / Math.max(img.naturalWidth, img.naturalHeight)), w = Math.max(1, Math.round(img.naturalWidth * sc)), h = Math.max(1, Math.round(img.naturalHeight * sc));
+        const sc = Math.min(1, 700 / Math.max(img.naturalWidth, img.naturalHeight)), w = Math.max(1, Math.round(img.naturalWidth * sc)), h = Math.max(1, Math.round(img.naturalHeight * sc));
         const cv = document.createElement("canvas"); cv.width = w; cv.height = h;
         const g = cv.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, w, h); g.drawImage(img, 0, 0, w, h);
-        let url = cv.toDataURL("image/webp", 0.75); if (url.indexOf("data:image/webp") !== 0) url = cv.toDataURL("image/jpeg", 0.78);
+        let url = cv.toDataURL("image/webp", 0.65); if (url.indexOf("data:image/webp") !== 0) url = cv.toDataURL("image/jpeg", 0.72);
         readMine(); ui.mine.image = url; refreshImg();
         H.toast("Foto anexada (" + Math.round(url.length / 1024) + " KB).", "success");
       } catch (err) { H.toast("Falha ao processar a foto.", "error"); }
@@ -3999,6 +4004,299 @@ H.registerModule({
   onActivate: function () { if (container) { loadVoices(); render(); } },
   onDeactivate: function () { try { if (hasSpeech()) window.speechSynthesis.cancel(); } catch (err) { /* ignora */ } },
   onDataChange: function () { if (!container) return; load(); ui.mine = null; ui.editId = null; ui.showBack = false; render(); },
+  mergeBackup: mergeBackup
+});
+})();
+</script>
+<style data-module-css="tabuada">
+.tp-wrap{max-width:960px;margin:0 auto}
+.tp-card{margin-bottom:16px}
+.tp-head{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px}
+.tp-row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.tp-muted{color:var(--text-2);font-size:.85rem}
+.tp-h3{margin:0 0 10px;font-size:1.02rem}
+.tp-nums{display:flex;gap:6px;flex-wrap:wrap}
+.tp-num{min-width:42px;padding:8px 10px;border-radius:10px;border:1px solid var(--border);background:var(--surface);cursor:pointer;font-weight:600;color:var(--text)}
+.tp-num.on{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+.tp-seg{display:inline-flex;border:1px solid var(--border);border-radius:10px;overflow:hidden}
+.tp-seg button{border:0;background:var(--surface);padding:8px 14px;cursor:pointer;color:var(--text)}
+.tp-seg button.on{background:var(--accent);color:var(--accent-ink)}
+.tp-tip{border-left:4px solid var(--accent);background:var(--surface);border-radius:10px;padding:10px 14px;margin:12px 0;font-size:.9rem;line-height:1.55}
+.tp-rows{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px}
+.tp-line{display:flex;justify-content:space-between;gap:8px;padding:10px 12px;border:1px solid var(--border);border-radius:10px;background:var(--surface);cursor:pointer;font-size:1rem;color:var(--text);text-align:left}
+.tp-line.sel{border-color:var(--accent);background:var(--accent-soft)}
+.tp-line b{font-variant-numeric:tabular-nums}
+.tp-viz{display:flex;gap:10px;flex-wrap:wrap;margin-top:8px}
+.tp-grp{display:flex;flex-wrap:wrap;gap:4px;padding:8px;border:1px dashed var(--border);border-radius:10px;max-width:150px}
+.tp-dot{width:12px;height:12px;border-radius:50%;display:inline-block}
+.tp-score{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:10px;margin-bottom:14px}
+.tp-sc{background:var(--surface);border-radius:12px;padding:10px 12px}
+.tp-sc b{display:block;font-size:1.4rem}
+.tp-sc span{font-size:.75rem;color:var(--text-2)}
+.tp-q{font-size:clamp(1.8rem,6vw,2.6rem);font-weight:700;text-align:center;letter-spacing:-.02em;margin:10px 0 18px}
+.tp-opts{display:grid;grid-template-columns:repeat(2,1fr);gap:10px;max-width:460px;margin:0 auto}
+.tp-opt{padding:16px 10px;font-size:1.3rem;font-weight:600;border-radius:12px;border:2px solid var(--border);background:var(--surface);cursor:pointer;color:var(--text);font-variant-numeric:tabular-nums}
+.tp-opt:hover:not([disabled]){border-color:var(--accent)}
+.tp-opt.ok{border-color:var(--success);background:color-mix(in srgb,var(--success) 18%,transparent);animation:tp-pop .3s ease}
+.tp-opt.bad{border-color:var(--danger);background:color-mix(in srgb,var(--danger) 16%,transparent);animation:tp-shake .3s ease}
+.tp-opt[disabled]{cursor:default}
+@keyframes tp-pop{0%{transform:scale(1)}50%{transform:scale(1.06)}100%{transform:scale(1)}}
+@keyframes tp-shake{0%,100%{transform:translateX(0)}25%{transform:translateX(-6px)}75%{transform:translateX(6px)}}
+.tp-fb{text-align:center;margin-top:14px;font-size:.95rem;min-height:1.4em}
+.tp-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:8px}
+.tp-pc{padding:14px 8px;border:1px solid var(--border);border-radius:12px;background:var(--surface);cursor:pointer;text-align:center;color:var(--text)}
+.tp-pc small{display:block;color:var(--text-2);font-size:.8rem}
+.tp-pc b{font-size:1.25rem;font-variant-numeric:tabular-nums}
+.tp-pc.sel{border-color:var(--accent);background:var(--accent-soft)}
+.tp-foot{text-align:center;margin-top:8px}
+@media (prefers-reduced-motion:reduce){.tp-opt.ok,.tp-opt.bad{animation:none}}
+</style>
+<script data-module="tabuada">
+(function () {
+"use strict";
+
+const KEY = "hub_tabuada_potencias_v1";
+const H = window.Hub, esc = H.escapeHTML;
+let container = null, state = null, actx = null, timer = null;
+const ui = { tab: "explore", hide: { tab: false, sq: false, cube: false }, rev: { tab: new Set(), sq: new Set(), cube: new Set() }, sel: { tab: null, sq: null, cube: null }, mode: { sq: "list", cube: "list" }, q: { tab: null, sq: null, cube: null }, last: {} };
+const RANGES = { sq: [["all", "Todos (2–40)", 2, 40], ["a", "2–10", 2, 10], ["b", "11–20", 11, 20], ["c", "21–30", 21, 30], ["d", "31–40", 31, 40]], cube: [["all", "Todos (2–20)", 2, 20], ["a", "2–10", 2, 10], ["b", "11–15", 11, 15], ["c", "16–20", 16, 20]] };
+const COLORS = ["#7C5DFA", "#4F9D8F", "#D08A4B", "#C0617C", "#5B8DB8", "#8A9A4B", "#9B86F5", "#B07A5B", "#6F8FAF", "#A8638C", "#5E9E6E", "#8C7AB8"];
+const NAMES = { tab: "Tabuada", sq: "Quadrados", cube: "Cubos" };
+
+/* ---------- Utilidades ---------- */
+const rnd = (a, b) => a + Math.floor(Math.random() * (b - a + 1));
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+function shuffle(a) { const r = a.slice(); for (let i = r.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); const t = r[i]; r[i] = r[j]; r[j] = t; } return r; }
+function clearTimer() { if (timer) { clearTimeout(timer); timer = null; } }
+
+/* ---------- Sons sintetizados (Web Audio API) ---------- */
+function audio() {
+  if (!state || !state.sound) return null;
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return null;
+    if (!actx) actx = new AC();
+    if (actx.state === "suspended") actx.resume();
+    return actx;
+  } catch (err) { return null; }
+}
+function tone(freq, start, dur, type, vol) {
+  try {
+    const c = audio(); if (!c) return;
+    const o = c.createOscillator(), g = c.createGain(), t = c.currentTime + start;
+    o.type = type; o.frequency.setValueAtTime(freq, t);
+    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + 0.012); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(g); g.connect(c.destination); o.start(t); o.stop(t + dur + 0.03);
+  } catch (err) { /* som é opcional */ }
+}
+const sClick = () => tone(660, 0, 0.05, "sine", 0.05);
+const sGood = () => { [523.25, 659.25, 783.99].forEach((f, i) => tone(f, i * 0.07, 0.3, "triangle", 0.07)); tone(1046.5, 0.22, 0.32, "triangle", 0.05); };
+const sBad = () => { tone(150, 0, 0.24, "sawtooth", 0.06); tone(98, 0.08, 0.26, "square", 0.04); };
+
+/* ---------- Dicas ---------- */
+const TAB_TIPS = {
+  2: "Na tabuada do 2 todo resultado é par: termina em 0, 2, 4, 6 ou 8. É sempre o dobro do número.",
+  3: "Na tabuada do 3, a soma dos algarismos de cada resultado é 3, 6 ou 9 (por exemplo 3×7 = 21, e 2+1 = 3).",
+  4: "O 4 é o dobro do dobro: 4×7 = 2×(2×7) = 2×14 = 28.",
+  5: "Na tabuada do 5, todo resultado termina em 0 ou 5. Também é a metade de 10×n: 5×8 = 80÷2 = 40.",
+  6: "6×n = 5×n + n. Exemplo: 6×7 = 35 + 7 = 42. Nos pares, o resultado termina no próprio número: 6×4 = 24, 6×8 = 48.",
+  7: "Decore o trio 5, 6, 7, 8: 56 = 7×8. Os demais vêm de somar 7 em 7, e 7×7 = 49 é o centro da tabuada.",
+  8: "O 8 é o dobro do dobro do dobro. Os algarismos finais descem de 2 em 2: 8, 6, 4, 2, 0 (8, 16, 24, 32, 40).",
+  9: "Na tabuada do 9, a soma dos algarismos do resultado dá 9 (9×7 = 63, e 6+3 = 9). Outro truque: 9×n = 10×n − n.",
+  10: "Na tabuada do 10, basta acrescentar um zero ao número: 10×7 = 70.",
+  11: "Até 11×9, repita o algarismo: 11×4 = 44. Para 11×12, abra o 12 e some no meio: 1 (1+2) 2 = 132.",
+  12: "12×n = 10×n + 2×n. Exemplo: 12×7 = 70 + 14 = 84."
+};
+function sqTip(n) {
+  const r = n * n;
+  if (n % 10 === 5) { const a = (n - 5) / 10; return n + "² termina em 25: calcule " + a + "×" + (a + 1) + " = " + a * (a + 1) + " e escreva 25 depois, formando " + r + "."; }
+  if (n <= 10) return n + "² = " + n + "×" + n + " = " + r + ". Também vale n² = (n−1)² + (n−1) + n: " + (n - 1) + "² + " + (n - 1) + " + " + n + " = " + r + ".";
+  const t = Math.floor(n / 10) * 10, k = n - t;
+  if (k === 0) return n + "² = " + (t / 10) + "² × 100 = " + (t / 10) * (t / 10) + " × 100 = " + r + ".";
+  return n + "² = (" + t + " + " + k + ")² = " + t * t + " + " + 2 * t * k + " + " + k * k + " = " + r + ".";
+}
+function cubeTip(n) {
+  const r = n * n * n;
+  if (n === 10) return "10³ = 1000: o expoente indica a quantidade de zeros.";
+  if (n <= 9) return n + "³ = " + n + "² × " + n + " = " + n * n + " × " + n + " = " + r + ".";
+  return n + "³ = " + n + "² × " + n + " = " + n * n + " × " + n + " = " + n * n * 10 + " + " + n * n * (n - 10) + " = " + r + ".";
+}
+const RANGE_TIPS = {
+  sq: "Para os terminados em 5: n5² = (n × (n+1)) seguido de 25 (35² = 3×4 = 12 e depois 25 → 1225). Para vizinhos: (n+1)² = n² + 2n + 1.",
+  cube: "Decore de 2³ a 10³: 8, 27, 64, 125, 216, 343, 512, 729, 1000. O último algarismo de n³ combina com o de n: 1→1, 4→4, 5→5, 6→6, 9→9, e 2↔8, 3↔7."
+};
+
+/* ---------- Estado ---------- */
+function defaults() { const z = () => ({ hits: 0, misses: 0, streak: 0, best: 0 }); return { sound: true, n: 2, max: 10, mix: false, range: { sq: "all", cube: "all" }, scores: { tab: z(), sq: z(), cube: z() } }; }
+function normalize(raw) {
+  try {
+    if (!raw || typeof raw !== "object") return null;
+    const d = defaults(), num = (v) => { v = Math.floor(Number(v)); return isFinite(v) && v > 0 ? v : 0; };
+    d.sound = raw.sound !== false;
+    d.n = clamp(Math.floor(Number(raw.n)) || 2, 2, 12);
+    d.max = Number(raw.max) === 12 ? 12 : 10;
+    d.mix = !!raw.mix;
+    ["sq", "cube"].forEach((k) => { const v = raw.range && raw.range[k]; if (RANGES[k].some((r) => r[0] === v)) d.range[k] = v; });
+    ["tab", "sq", "cube"].forEach((k) => { const s = raw.scores && raw.scores[k]; if (s && typeof s === "object") d.scores[k] = { hits: num(s.hits), misses: num(s.misses), streak: num(s.streak), best: num(s.best) }; d.scores[k].best = Math.max(d.scores[k].best, d.scores[k].streak); });
+    return d;
+  } catch (err) { return null; }
+}
+function save() { try { H.store.set(KEY, state); } catch (err) { H.toast("Não foi possível salvar a pontuação.", "error"); } }
+function load() {
+  let raw = null, had = false;
+  try { had = H.store.has(KEY); if (had) raw = H.store.get(KEY, null); } catch (err) { had = false; }
+  let s = normalize(raw);
+  if (!s) { s = defaults(); state = s; save(); if (had) H.toast("Dados da tabuada inválidos: padrão restaurado.", "warning"); }
+  state = s;
+}
+const rangeOf = (k) => RANGES[k].find((r) => r[0] === state.range[k]) || RANGES[k][0];
+
+/* ---------- Questões (sempre 4 alternativas) ---------- */
+function options(ans, cands) {
+  const set = new Set([ans]), out = [];
+  shuffle(cands).forEach((c) => { if (out.length < 3 && c > 0 && !set.has(c)) { set.add(c); out.push(c); } });
+  let step = 1; while (out.length < 3 && step < 200) { [ans + step, ans - step].forEach((c) => { if (out.length < 3 && c > 0 && !set.has(c)) { set.add(c); out.push(c); } }); step++; }
+  const all = shuffle([ans].concat(out));
+  return { opts: all, correct: all.indexOf(ans) };
+}
+function newQuestion(k) {
+  let text, ans, cands, key;
+  for (let tries = 0; tries < 20; tries++) {
+    if (k === "tab") { const a = state.mix ? rnd(2, 12) : state.n, b = rnd(2, state.max); text = a + " × " + b; ans = a * b; cands = [(a + 1) * b, (a - 1) * b, a * (b + 1), a * (b - 1), ans + 10, ans - 10, ans + a, ans - a, ans + b, ans - b]; key = a + "x" + b; }
+    else { const r = rangeOf(k), n = rnd(r[2], r[3]); if (k === "sq") { text = n + "²"; ans = n * n; cands = [(n + 1) * (n + 1), (n - 1) * (n - 1), n * 2, ans + n, ans - n, ans + 10, ans - 10, (n + 2) * (n + 2)]; } else { text = n + "³"; ans = n * n * n; cands = [(n + 1) * (n + 1) * (n + 1), (n - 1) * (n - 1) * (n - 1), n * n * (n + 1), n * n * (n - 1), ans + n * n, ans - n * n, ans + 10, ans - 10, n * 3]; } key = k + n; }
+    if (key !== ui.last[k]) break;
+  }
+  ui.last[k] = key;
+  const o = options(ans, cands);
+  ui.q[k] = { text, ans, opts: o.opts, correct: o.correct, chosen: -1 };
+}
+
+/* ---------- Placar e quiz ---------- */
+function scoreHtml(k) {
+  const s = state.scores[k];
+  return '<div class="tp-score"><div class="tp-sc"><b>' + s.hits + "</b><span>Acertos</span></div><div class=\"tp-sc\"><b>" + s.misses + '</b><span>Erros</span></div><div class="tp-sc"><b>' + s.streak + '</b><span>Sequência</span></div><div class="tp-sc"><b>' + s.best + '</b><span>Melhor sequência</span></div></div>';
+}
+function quizHtml(k) {
+  if (!ui.q[k]) newQuestion(k);
+  const q = ui.q[k], done = q.chosen >= 0;
+  let h = scoreHtml(k) + '<div class="tp-q">' + esc(q.text) + " = ?</div><div class=\"tp-opts\">";
+  q.opts.forEach((o, i) => { h += '<button type="button" class="tp-opt' + (done ? (i === q.correct ? " ok" : i === q.chosen ? " bad" : "") : "") + '" data-action="qopt" data-k="' + k + '" data-i="' + i + '"' + (done ? " disabled" : "") + ">" + o + "</button>"; });
+  h += '</div><div class="tp-fb">' + (done ? (q.chosen === q.correct ? "Correto!" : "Quase! A resposta certa é <b>" + q.ans + "</b>.") : '<span class="tp-muted">Escolha uma das 4 alternativas.</span>') + "</div>";
+  h += '<div class="tp-row" style="justify-content:center;margin-top:12px">' + (done && q.chosen !== q.correct ? '<button type="button" class="btn btn-primary" data-action="qnext" data-k="' + k + '">Próxima</button>' : "") + '<button type="button" class="btn btn-ghost" data-action="qreset" data-k="' + k + '">Zerar pontuação</button></div>';
+  return h;
+}
+function answer(k, i) {
+  const q = ui.q[k]; if (!q || q.chosen >= 0) return;
+  q.chosen = i; const s = state.scores[k];
+  if (i === q.correct) { s.hits++; s.streak++; s.best = Math.max(s.best, s.streak); sGood(); save(); render(); clearTimer(); timer = setTimeout(() => { timer = null; newQuestion(k); render(); }, 900); }
+  else { s.misses++; s.streak = 0; sBad(); save(); render(); }
+}
+
+/* ---------- Explorar ---------- */
+function dots(a, b) {
+  let h = '<div class="tp-viz">';
+  for (let g = 0; g < a; g++) { h += '<div class="tp-grp">'; for (let d = 0; d < b; d++) h += '<span class="tp-dot" style="background:' + COLORS[g % COLORS.length] + '"></span>'; h += "</div>"; }
+  return h + "</div>";
+}
+function renderExplore() {
+  const n = state.n, max = state.max, sel = ui.sel.tab, hide = ui.hide.tab;
+  let h = '<div class="card tp-card"><div class="tp-nums">' + Array.from({ length: 11 }, (_, i) => i + 2).map((x) => '<button type="button" class="tp-num' + (x === n ? " on" : "") + '" data-action="pick-n" data-n="' + x + '">' + x + "</button>").join("") + '</div><div class="tp-row" style="margin-top:12px"><span class="tp-muted">Até:</span><div class="tp-seg"><button type="button" class="' + (max === 10 ? "on" : "") + '" data-action="max" data-v="10">×10</button><button type="button" class="' + (max === 12 ? "on" : "") + '" data-action="max" data-v="12">×12</button></div><button type="button" class="btn" data-action="hide" data-k="tab">' + (hide ? "Mostrar resultados" : "Ocultar resultados") + '</button></div><div class="tp-tip"><b>Dica do ' + n + ":</b> " + esc(TAB_TIPS[n]) + '</div><div class="tp-rows">';
+  for (let i = 1; i <= max; i++) { const shown = !hide || ui.rev.tab.has(i); h += '<button type="button" class="tp-line' + (sel === i ? " sel" : "") + '" data-action="row" data-i="' + i + '"><span>' + n + " × " + i + "</span><b>" + (shown ? "= " + n * i : "= ?") + "</b></button>"; }
+  h += "</div>";
+  if (sel && (!hide || ui.rev.tab.has(sel))) h += '<div class="tp-tip" style="border-left-color:var(--gold)"><b>' + n + " × " + sel + " = " + n * sel + "</b>: " + n + " grupos com " + sel + " bolinhas." + dots(n, sel) + "</div>";
+  return h + "</div>";
+}
+function renderQuiz() {
+  const n = state.n;
+  return '<div class="card tp-card"><div class="tp-row" style="margin-bottom:12px"><label class="tp-muted"><input type="checkbox" data-action="mix"' + (state.mix ? " checked" : "") + "> Misturar todas as tabuadas (2 ao 12)</label></div>" +
+    (state.mix ? "" : '<div class="tp-nums" style="margin-bottom:12px">' + Array.from({ length: 11 }, (_, i) => i + 2).map((x) => '<button type="button" class="tp-num' + (x === n ? " on" : "") + '" data-action="pick-n-quiz" data-n="' + x + '">' + x + "</button>").join("") + "</div>") + quizHtml("tab") + "</div>";
+}
+
+/* ---------- Quadrados e Cubos ---------- */
+function renderPower(k) {
+  const sq = k === "sq", sym = sq ? "²" : "³", r = rangeOf(k), mode = ui.mode[k], hide = ui.hide[k], selN = ui.sel[k];
+  let h = '<div class="card tp-card"><div class="tp-row" style="margin-bottom:12px"><div class="tp-seg"><button type="button" class="' + (mode === "list" ? "on" : "") + '" data-action="sub" data-k="' + k + '" data-m="list">Lista</button><button type="button" class="' + (mode === "practice" ? "on" : "") + '" data-action="sub" data-k="' + k + '" data-m="practice">Praticar</button></div></div><div class="tp-nums" style="margin-bottom:12px">' +
+    RANGES[k].map((x) => '<button type="button" class="tp-num' + (x[0] === r[0] ? " on" : "") + '" data-action="range" data-k="' + k + '" data-v="' + x[0] + '">' + esc(x[1]) + "</button>").join("") + "</div>";
+  if (mode === "practice") return h + quizHtml(k) + "</div>";
+  h += '<div class="tp-row"><button type="button" class="btn" data-action="hide" data-k="' + k + '">' + (hide ? "Mostrar resultados" : "Ocultar resultados") + '</button></div><div class="tp-tip"><b>Dica:</b> ' + esc(RANGE_TIPS[k]) + '</div><div class="tp-cards">';
+  for (let n = r[2]; n <= r[3]; n++) { const shown = !hide || ui.rev[k].has(n); h += '<button type="button" class="tp-pc' + (selN === n ? " sel" : "") + '" data-action="card" data-k="' + k + '" data-n="' + n + '"><small>' + n + sym + "</small><b>" + (shown ? n ** (sq ? 2 : 3) : "?") + "</b></button>"; }
+  h += "</div>";
+  if (selN && selN >= r[2] && selN <= r[3] && (!hide || ui.rev[k].has(selN))) h += '<div class="tp-tip" style="border-left-color:var(--gold)"><b>' + selN + sym + " = " + selN ** (sq ? 2 : 3) + "</b>: " + esc(sq ? sqTip(selN) : cubeTip(selN)) + "</div>";
+  return h + "</div>";
+}
+
+/* ---------- Render geral ---------- */
+function draw() {
+  const tabs = [["explore", "Explorar"], ["quiz", "Praticar"], ["sq", "Quadrados Perfeitos"], ["cube", "Cubos Perfeitos"]];
+  let h = '<div class="tp-wrap"><div class="tp-head"><div class="subtabs" role="tablist">' + tabs.map((t) => '<button type="button" role="tab" class="subtab' + (ui.tab === t[0] ? " is-active" : "") + '" data-action="tab" data-tab="' + t[0] + '">' + t[1] + '</button>').join("") + '</div><button type="button" class="btn" data-action="sound" aria-pressed="' + state.sound + '">Som: ' + (state.sound ? "ligado" : "desligado") + "</button></div>";
+  h += ui.tab === "quiz" ? renderQuiz() : ui.tab === "sq" ? renderPower("sq") : ui.tab === "cube" ? renderPower("cube") : renderExplore();
+  container.innerHTML = h + '<div class="tp-muted tp-foot">Sua pontuação e as preferências entram no Backup Unificado da barra lateral esquerda.</div></div>';
+}
+function render() {
+  try { draw(); }
+  catch (err) {
+    try { state = defaults(); save(); ui.q = { tab: null, sq: null, cube: null }; draw(); H.toast("Erro na tabuada: padrão restaurado.", "warning"); }
+    catch (err2) { container.innerHTML = '<div class="module-error"><strong>Não foi possível exibir este módulo.</strong><br>' + esc(err2 && err2.message ? err2.message : err2) + "</div>"; }
+  }
+}
+
+/* ---------- Eventos ---------- */
+function onEvent(e) {
+  const t = e.target.closest("[data-action]");
+  if (!t || !container.contains(t)) return;
+  const type = e.type, tag = t.tagName, a = t.getAttribute("data-action"), k = t.getAttribute("data-k");
+  if (type === "change") { if (tag !== "INPUT" && tag !== "SELECT") return; }
+  else if (type === "click") { if (tag === "INPUT" || tag === "SELECT" || tag === "FORM" || tag === "TEXTAREA" || tag === "OPTION") return; }
+  else return;
+  try {
+    switch (a) {
+      case "tab": clearTimer(); sClick(); ui.tab = t.getAttribute("data-tab"); render(); break;
+      case "sound": state.sound = !state.sound; save(); if (state.sound) sClick(); render(); break;
+      case "pick-n": sClick(); state.n = Number(t.getAttribute("data-n")); ui.sel.tab = null; ui.rev.tab = new Set(); save(); render(); break;
+      case "pick-n-quiz": sClick(); clearTimer(); state.n = Number(t.getAttribute("data-n")); ui.q.tab = null; save(); render(); break;
+      case "max": sClick(); state.max = Number(t.getAttribute("data-v")) === 12 ? 12 : 10; ui.sel.tab = null; ui.q.tab = null; save(); render(); break;
+      case "hide": sClick(); ui.hide[k] = !ui.hide[k]; ui.rev[k] = new Set(); if (ui.hide[k]) ui.sel[k] = null; render(); break;
+      case "row": { sClick(); const i = Number(t.getAttribute("data-i")); if (ui.hide.tab) ui.rev.tab.add(i); ui.sel.tab = i; render(); break; }
+      case "card": { sClick(); const n = Number(t.getAttribute("data-n")); if (ui.hide[k]) ui.rev[k].add(n); ui.sel[k] = n; render(); break; }
+      case "mix": sClick(); clearTimer(); state.mix = !!t.checked; ui.q.tab = null; save(); render(); break;
+      case "sub": sClick(); clearTimer(); ui.mode[k] = t.getAttribute("data-m"); ui.q[k] = null; render(); break;
+      case "range": sClick(); clearTimer(); state.range[k] = t.getAttribute("data-v"); ui.q[k] = null; ui.sel[k] = null; ui.rev[k] = new Set(); save(); render(); break;
+      case "qopt": answer(k, Number(t.getAttribute("data-i"))); break;
+      case "qnext": clearTimer(); sClick(); newQuestion(k); render(); break;
+      case "qreset": clearTimer(); sClick(); state.scores[k] = { hits: 0, misses: 0, streak: 0, best: 0 }; ui.q[k] = null; save(); render(); H.toast("Pontuação de " + NAMES[k].toLowerCase() + " zerada.", "info"); break;
+      default: break;
+    }
+  } catch (err) { H.toast("Ação falhou: " + (err && err.message ? err.message : err), "error"); }
+}
+
+/* ---------- Backup ---------- */
+function mergeBackup(currentData, incomingData) {
+  try {
+    const c = normalize(currentData), inc = normalize(incomingData);
+    if (!inc) return currentData;
+    if (!c) return inc;
+    const out = JSON.parse(JSON.stringify(c));
+    ["tab", "sq", "cube"].forEach((k) => { const a = out.scores[k], b = inc.scores[k]; a.hits = Math.max(a.hits, b.hits); a.misses = Math.max(a.misses, b.misses); a.best = Math.max(a.best, b.best); });
+    return out;
+  } catch (err) { return currentData; }
+}
+
+const iconSvg = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M9 9l6 6M15 9l-6 6"/></svg>';
+
+H.registerModule({
+  id: "tabuada",
+  title: "Tabuada & Potências",
+  iconSvg: iconSvg,
+  storageKey: KEY,
+  init: function (c) {
+    container = c;
+    try { load(); } catch (err) { state = defaults(); }
+    ["click", "change"].forEach((n) => container.addEventListener(n, onEvent));
+    render();
+  },
+  onActivate: function () { if (container) render(); },
+  onDeactivate: function () { clearTimer(); },
+  onDataChange: function () { if (!container) return; clearTimer(); load(); ui.q = { tab: null, sq: null, cube: null }; render(); },
   mergeBackup: mergeBackup
 });
 })();
